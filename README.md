@@ -270,6 +270,11 @@ Les sections déclarent donc des **chemins** (`/search/employers/results`), pas
 des URL. Le champ `PlatformPath` refuse une URL absolue : collée par un
 rédacteur, elle figerait le lien sur l'environnement d'où elle a été copiée.
 
+Seule exception : un lien qui sort de la plateforme, comme l'encart vers le
+blog « Pratiques métier ». Aucun environnement de la plateforme ne le sert, il
+n'y a donc rien à suivre : il se déclare avec `ExternalUrl`, qui exige une
+adresse complète en `https://`.
+
 ### Ajustement automatique de la hauteur (optionnel)
 
 La page fonctionne sans JavaScript : l'iframe garde alors la hauteur fixée par

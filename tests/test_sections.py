@@ -18,6 +18,7 @@ def test_registry_lists_sections_in_order():
         "services",
         "advisors",
         "testimonials",
+        "blog",
         "profiles",
     ]
 

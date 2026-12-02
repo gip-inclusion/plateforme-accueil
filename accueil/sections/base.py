@@ -19,6 +19,7 @@ from functools import lru_cache
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 
 
 # The sprite is the only place the page draws an icon from, so its symbol ids
@@ -110,6 +111,20 @@ class PlatformPath(forms.RegexField):
             error_messages={"invalid": "Indiquez un chemin commençant par « / », sans nom de domaine."},
             **kwargs,
         )
+
+
+class ExternalUrl(forms.URLField):
+    """Where a link goes *off the platform*, as a full `https://` URL.
+
+    The counterpart of `PlatformPath`, for a site no environment of the
+    platform serves (the « Pratiques métier » blog, say): there is no
+    deployment to follow, so the host is part of the value. Only `https` is
+    accepted — a page embedded on public sites links nowhere in clear text.
+    """
+
+    default_validators = [URLValidator(schemes=["https"])]
+    # Keyed "invalid" like the validator's error, so this message replaces it.
+    default_error_messages = {"invalid": "Indiquez une adresse complète commençant par « https:// »."}
 
 
 class Illustration(forms.CharField):

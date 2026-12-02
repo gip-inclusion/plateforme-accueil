@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import override_settings
 
+from accueil import sections
 from accueil.sections.hero import Hero
 
 
@@ -15,8 +16,37 @@ DEMO = "demo.plateforme.inclusion.gouv.fr"
 EMPLOI = Hero.searches["emploi"].results_path
 
 
+# Links declared as leaving the platform on purpose (the blog): they keep their
+# host whatever environment embeds the page, so they are not platform links.
+OFF_PLATFORM = {
+    field.initial
+    for section_type in sections.registry.types()
+    for field in section_type.Form.base_fields.values()
+    if isinstance(field, sections.ExternalUrl)
+}
+
+
 def _links(body):
-    return re.findall(r'<a\b[^>]*\bhref="(https?://[^"]+)"', body)
+    """Every absolute link on the page that is meant to reach the platform."""
+    found = re.findall(r'<a\b[^>]*\bhref="(https?://[^"]+)"', body)
+    return [link for link in found if link not in OFF_PLATFORM]
+
+
+def test_an_external_link_keeps_its_own_host(client):
+    # The blog lives off the platform: following the embedding environment
+    # would send the visitor to a path no deployment of the platform serves.
+    body = client.get("/", {"host": DEMO}).content.decode()
+    assert OFF_PLATFORM
+    for link in OFF_PLATFORM:
+        assert f'href="{link}"' in body
+
+
+def test_an_external_link_must_be_https():
+    field = sections.ExternalUrl()
+    assert field.clean("https://inclusion.gouv.fr/pratiques-metier/") == "https://inclusion.gouv.fr/pratiques-metier/"
+    for pasted in ("http://inclusion.gouv.fr/pratiques-metier/", "javascript:alert(1)", "/pratiques-metier/"):
+        with pytest.raises(ValidationError, match="https://"):
+            field.clean(pasted)
 
 
 def test_the_page_links_to_the_default_platform_when_no_host_says_otherwise(client):
