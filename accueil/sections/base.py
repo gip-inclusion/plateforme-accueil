@@ -296,6 +296,10 @@ class SectionType:
     template = ""
     anchor = ""  # the section's HTML id, used as a page anchor
     modifiers = ""  # extra CSS classes on the <section>
+    # A template included under the section's form in `/edition/`, for what a
+    # section manages besides its fields (the blog's import, say). It reads
+    # what `editing_context()` returns.
+    editing_panel = ""
 
     class Form(forms.Form):
         """Editable fields. Empty means nothing is editable yet — and that is a
@@ -333,6 +337,11 @@ class SectionType:
         # Copied: `initial` on a list field is a mutable class attribute, and a
         # section must never be able to mutate it for the whole process.
         return {name: copy.deepcopy(field.initial) for name, field in cls.Form.base_fields.items()}
+
+    @classmethod
+    def editing_context(cls):
+        """What `editing_panel` needs, computed when its screen is shown."""
+        return {}
 
     def __repr__(self):
         return f"<{type(self).__name__} {self.key}>"

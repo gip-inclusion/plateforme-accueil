@@ -615,6 +615,8 @@ def section(request, pk):
             "overridden": overridden,
             "boards": boards,
             "unreadable_lists": unreadable,
+            "panel": declared.editing_panel,
+            **(declared.editing_context() if declared.editing_panel else {}),
         },
     )
 
