@@ -133,6 +133,33 @@ dédié avec ses propres champs, y compris son image le cas échéant. Une liste
 imbriquée dans un élément (les étapes d'un profil, par exemple) reste éditée
 comme du JSON brut : c'est un plancher, pas une cible.
 
+## Blog « Pratiques métier »
+
+La section `blog` affiche les derniers articles du blog
+[Pratiques métier](https://inclusion.gouv.fr/pratiques-metier/), hébergé sur
+le site institutionnel. La page ne va jamais les chercher pendant une requête :
+`accueil/blog.py` lit le flux RSS du blog, recopie la vignette de chaque
+article (l'`og:image`, dont l'adresse d'origine expire au bout d'une heure) et
+range le tout en base. La page lit la base à travers un cache court. Sans base,
+ou tant qu'aucun import n'a réussi, la section n'affiche que son bouton vers le
+blog.
+
+Un import échoué (blog injoignable, flux vide ou illisible) ne touche à rien :
+les articles du dernier import réussi restent affichés. Un article retiré du
+flux disparaît de la page à l'import suivant.
+
+L'import se lance de trois façons :
+
+- **chaque nuit**, par un déclencheur CRON du conteneur Scaleway, qui appelle
+  `POST /blog/import` avec l'en-tête `Authorization: Bearer <BLOG_IMPORT_TOKEN>`.
+  Sans la variable `BLOG_IMPORT_TOKEN`, cette route répond 404 ;
+- **à la demande**, par le bouton « Importer maintenant » de la section dans
+  `/edition/`, qui affiche aussi la date et le résultat du dernier import ;
+- **en local**, par `python manage.py import_blog`.
+
+Le nombre d'articles affichés se règle dans `/edition/`. L'adresse du flux est
+réglable par la variable `BLOG_FEED_URL`.
+
 ## Mesure d'audience
 
 Cette page rapporte les actions de l’utilisateur à son hôte via `analytics.js`.
