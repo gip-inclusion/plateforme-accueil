@@ -127,6 +127,14 @@ class ExternalUrl(forms.URLField):
     default_error_messages = {"invalid": "Indiquez une adresse complète commençant par « https:// »."}
 
 
+class FeedUrl(ExternalUrl):
+    """An address the code *reads from*, never one the page shows — a feed.
+
+    Kept apart from `ExternalUrl` so that the checks which expect every
+    declared text to reach the page know to leave it out, like a `Reference`.
+    """
+
+
 class Illustration(forms.CharField):
     """An image on the page.
 

@@ -38,10 +38,10 @@ def _displayed(section_type, content):
         if isinstance(field, sections.ListField):
             for item in content.get(name) or []:
                 for sub_name, sub_field in field.item_form.base_fields.items():
-                    if isinstance(sub_field, (sections.Reference, sections.Credit)):
+                    if isinstance(sub_field, (sections.Reference, sections.Credit, sections.FeedUrl)):
                         continue
                     yield f"{name}.{sub_name}", item.get(sub_name)
-        elif not isinstance(field, (sections.Reference, sections.Credit)):
+        elif not isinstance(field, (sections.Reference, sections.Credit, sections.FeedUrl)):
             yield name, content.get(name)
 
 
