@@ -12,7 +12,7 @@
               <a class="article" href="{{ article.link }}" target="_top" rel="external"
                  data-matomo-category="{{ section.anchor }}" data-matomo-action="article" data-matomo-name="{{ article.title }}">
                 {% with image=article.image|illustration %}
-                  {% if image %}<img class="article__image" src="{{ image }}" alt="" width="900" height="473" loading="lazy">{% endif %}
+                  {% if image %}<img class="article__image" src="{{ image }}" alt="" width="900" height="506" loading="lazy">{% endif %}
                 {% endwith %}
                 <div class="article__corps">
                   <time class="article__date" datetime="{{ article.published_at|date:'Y-m-d' }}">{{ article.published_at|date:"j F Y" }}</time>

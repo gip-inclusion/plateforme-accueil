@@ -611,12 +611,12 @@ p {
   box-shadow: var(--focus-ring);
 }
 
-/* The shape of the blog's own sharing image (1200 × 630). */
+/* The crop the import applies (`blog.IMAGE_RATIO`), the blog listing's own. */
 .article__image {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 40 / 21;
+  aspect-ratio: 16 / 9;
   object-fit: cover;
   background: var(--nuance-08);
 }
