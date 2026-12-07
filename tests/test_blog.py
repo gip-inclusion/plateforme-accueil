@@ -2,7 +2,9 @@
 from the database, and never a reason for the page not to render."""
 
 import io
+import time
 import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from unittest import mock
 
@@ -52,11 +54,12 @@ def _listing(*slugs):
         f"""<div class="fr-col"><div class="fr-card fr-enlarge-link"><div class="fr-card__body">
         <h3 class="fr-card__title"><a href="/pratiques-metier/{slug}/">Article {slug}</a></h3></div>
         <div class="fr-card__header"><div class="fr-card__img">
-        <img class="fr-responsive-img" src="https://images.example/{slug}.png?a=1&amp;b=2" alt=""></div></div>
+        <img class="fr-responsive-img" src="https://s3.fr-par.scw.cloud/blog/{slug}.png?a=1&amp;b=2" alt="">
+        </div></div>
         </div></div>"""
         for slug in slugs
     )
-    return f'<html><head><meta property="og:image" content="https://images.example/site.png"></head><body>{cards}</body></html>'
+    return f'<html><head><meta property="og:image" content="https://s3.fr-par.scw.cloud/blog/site.png"></head><body>{cards}</body></html>'
 
 
 class FakeBlog:
@@ -74,7 +77,7 @@ class FakeBlog:
             if isinstance(self.feed, Exception):
                 raise self.feed
             return io.BytesIO(self.feed)
-        if url.startswith("https://images.example/"):
+        if url.startswith("https://s3.fr-par.scw.cloud/blog/"):
             return io.BytesIO(_png())
         if url == BLOG:
             return io.BytesIO(_listing(*self.pictures).encode())
@@ -84,7 +87,7 @@ class FakeBlog:
 @pytest.fixture
 def network():
     fake = FakeBlog(_feed(_item("un", 1), _item("deux", 2), _item("trois", 3), _item("quatre", 4)))
-    with mock.patch("urllib.request.urlopen", side_effect=fake):
+    with mock.patch("accueil.blog._open", side_effect=fake):
         yield fake
 
 
@@ -205,6 +208,82 @@ def test_a_failed_import_keeps_what_was_there(client, network, page, feed, reaso
     assert "Article quatre" in client.get("/").content.decode()
 
 
+@pytest.mark.django_db
+def test_a_feed_declaring_a_doctype_in_utf16_is_refused(network):
+    network.feed = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE r [<!ENTITY a "a">]><rss/>'.encode("utf-16")
+    outcome = blog.run("command")
+    assert not outcome.succeeded and "DOCTYPE" in outcome.detail
+
+
+@pytest.mark.django_db
+def test_an_unreachable_feed_does_not_say_why(network):
+    network.feed = urllib.error.URLError("[Errno 111] Connection refused to 10.0.0.3")
+    outcome = blog.run("command")
+    assert outcome.detail == "Flux injoignable."
+
+
+@pytest.mark.django_db
+def test_the_summary_is_plain_and_short(network):
+    long = "<p>Un <strong>chapô</strong> " + "très " * 200 + "long.</p>"
+    network.feed = _feed(_item("un", 1).replace("Chapô de un", long.replace("<", "&lt;").replace(">", "&gt;")))
+    blog.run("command")
+    summary = Article.objects.get().summary
+    assert summary.startswith("Un chapô très") and "<" not in summary
+    assert len(summary) <= blog.SUMMARY_LENGTH
+
+
+@pytest.mark.django_db
+def test_an_import_stops_when_its_time_is_up(network):
+    with mock.patch.object(blog, "BUDGET", 0):
+        outcome = blog.run("command")
+    assert not outcome.succeeded and "trop de temps" in outcome.detail
+
+
+@pytest.mark.django_db
+def test_an_import_that_cannot_be_recorded_still_reports(network):
+    with mock.patch.object(ArticleImport.objects, "create", side_effect=RuntimeError("database gone")):
+        outcome = blog.run("command")
+    assert outcome.succeeded
+
+
+# Where requests go ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["http://inclusion.gouv.fr/pratiques-metier/rss/", "https://169.254.169.254/latest/", "ftp://inclusion.gouv.fr/"],
+)
+def test_a_redirect_leaves_neither_https_nor_the_blog(target):
+    request = urllib.request.Request(FEED_URL)
+    with pytest.raises(blog.ImportFailed):
+        blog._Redirects().redirect_request(request, None, 302, "Found", {}, target)
+
+
+def test_a_redirect_within_the_blog_is_followed():
+    request = urllib.request.Request(FEED_URL)
+    followed = blog._Redirects().redirect_request(request, None, 301, "Moved", {}, BLOG + "feed/")
+    assert followed.full_url == BLOG + "feed/"
+
+
+@pytest.mark.django_db
+def test_a_picture_is_only_taken_from_the_blogs_bucket(network, uploads):
+    network.pictures = ()
+    assert blog._thumbnail("https://evil.example/un.png", time.monotonic() + 5) == ""
+    assert blog._thumbnail("http://s3.fr-par.scw.cloud/blog/un.png", time.monotonic() + 5) == ""
+    assert network.requested == []
+
+
+@pytest.mark.django_db
+def test_a_feed_off_the_blog_is_never_requested(network, page):
+    Section.objects.filter(kind="blog").update(content={"feed_url": "https://evil.example/rss/"})
+    blog.run("command")
+    # A stored value the form would refuse is not used: the code's feed is.
+    assert "https://evil.example/rss/" not in network.requested
+    assert network.requested[0] == FEED_URL
+    with pytest.raises(blog.ImportFailed, match="inclusion.gouv.fr"):
+        blog._read_feed("https://evil.example/rss/", time.monotonic() + 5)
+
+
 # Thumbnails -------------------------------------------------------------------
 
 
@@ -219,9 +298,9 @@ def test_a_thumbnail_is_copied_once_from_the_blog_listing(client, network, uploa
         assert stored.size == (blog.IMAGE_MAX_WIDTH, round(blog.IMAGE_MAX_WIDTH * 9 / 16))
     # The signed, expiring URL is fetched once, unescaped, and never stored;
     # the site-wide sharing image is never taken for an article's own.
-    assert "https://images.example/quatre.png?a=1&b=2" in network.requested
-    assert "https://images.example/site.png" not in network.requested
-    assert "images.example" not in client.get("/").content.decode()
+    assert "https://s3.fr-par.scw.cloud/blog/quatre.png?a=1&b=2" in network.requested
+    assert "https://s3.fr-par.scw.cloud/blog/site.png" not in network.requested
+    assert "s3.fr-par.scw.cloud" not in client.get("/").content.decode()
 
     network.requested.clear()
     blog.run("command")
@@ -275,6 +354,18 @@ def test_the_feed_address_must_be_https(editor, client):
     data |= {"cta_label": "Lire", "cta_href": BLOG, "feed_url": "http://inclusion.gouv.fr/pratiques-metier/rss/"}
     response = client.post(reverse("edition:section", args=[row.pk]), data)
     assert response.status_code == 200 and "https://" in response.content.decode()
+    row.refresh_from_db()
+    assert "feed_url" not in row.content
+
+
+@pytest.mark.django_db
+def test_the_feed_address_must_be_on_the_blog(editor, client):
+    client.force_login(editor)
+    row = Section.objects.get(kind="blog")
+    data = {"position": row.position, "active": "on", "title": "Pratiques métier", "count": 3}
+    data |= {"cta_label": "Lire", "cta_href": BLOG, "feed_url": "https://evil.example/rss/"}
+    response = client.post(reverse("edition:section", args=[row.pk]), data)
+    assert response.status_code == 200 and "Le flux doit être sur inclusion.gouv.fr" in response.content.decode()
     row.refresh_from_db()
     assert "feed_url" not in row.content
 

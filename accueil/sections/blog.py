@@ -51,6 +51,7 @@ class Blog(SectionType):
             label="Adresse du flux RSS du blog",
             help_text="Les articles sont importés depuis ce flux, chaque nuit ou avec le bouton « Importer maintenant ».",
             initial="https://inclusion.gouv.fr/pratiques-metier/rss/",
+            validators=[blog.validate_feed_url],
         )
         count = forms.IntegerField(
             label="Nombre d’articles affichés",

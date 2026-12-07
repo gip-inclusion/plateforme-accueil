@@ -17,6 +17,7 @@ database, it must never stop the page from rendering.
 """
 
 import logging
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -24,11 +25,14 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from xml.etree import ElementTree
 
+from defusedxml import DefusedXmlException, DTDForbidden, ElementTree as DefusedElementTree
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.utils.html import strip_tags
+from django.utils.text import Truncator
 
 from accueil import uploads
 
@@ -44,6 +48,10 @@ ARTICLES_CACHE_KEY = "blog:articles"
 ARTICLES_CACHE_TTL = 60  # seconds
 
 TIMEOUT = 5  # seconds, per request to the blog
+# For the whole import, every request included. The trigger and the
+# « Importer maintenant » button both run it inside a web request, which
+# gunicorn kills at 30 s: stopping well before leaves time to say so.
+BUDGET = 20  # seconds
 MAX_FEED_BYTES = 1024 * 1024
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 
@@ -58,6 +66,17 @@ IMAGE_RATIO = (16, 9)
 # Sent instead of urllib's default. ASCII only: Scaleway's object storage, which
 # serves the blog's images, answers 500 to a header with an accented letter.
 USER_AGENT = "plateforme-accueil (blog import)"
+
+# The only hosts an import ever talks to, redirects included: the blog, and
+# the bucket its pictures are served from. The feed's address is editable in
+# `/edition/`, but only within the blog's host — an editor's mistake must not
+# turn the server into a client for any address on the internet.
+BLOG_HOST = "inclusion.gouv.fr"
+PICTURE_HOSTS = {"s3.fr-par.scw.cloud"}
+ALLOWED_HOSTS = {BLOG_HOST} | PICTURE_HOSTS
+
+# An article's chapô on the page: a feed may carry HTML, and a whole body.
+SUMMARY_LENGTH = 300
 
 ATTRIBUTION = {"cron": "tâche planifiée", "edition": "édition", "command": "commande"}
 
@@ -96,6 +115,12 @@ def latest(count):
     return articles[:count]
 
 
+def validate_feed_url(url):
+    """Refuses a feed anywhere but on the blog's host (see `ALLOWED_HOSTS`)."""
+    if urllib.parse.urlsplit(url).hostname != BLOG_HOST:
+        raise ValidationError(f"Le flux doit être sur {BLOG_HOST}.")
+
+
 def feed_url():
     """The feed's address: the code's default, or what an editor set instead."""
     from accueil.models import Section
@@ -113,15 +138,16 @@ def run(trigger):
     """
     from accueil.models import Article, ArticleImport
 
+    deadline = time.monotonic() + BUDGET
     try:
-        items, listing = _read_feed(feed_url())
+        items, listing = _read_feed(feed_url(), deadline)
         known = dict(Article.objects.filter(link__in=[item["link"] for item in items]).values_list("link", "image"))
         # A thumbnail is fetched once: the blog does not change an article's
         # picture, and a nightly re-download would be waste.
-        pictures = _listing_pictures(listing) if any(not known.get(item["link"]) for item in items) else {}
+        pictures = _listing_pictures(listing, deadline) if any(not known.get(item["link"]) for item in items) else {}
         missing_images = 0
         for item in items:
-            item["image"] = known.get(item["link"]) or _thumbnail(pictures.get(item["link"], ""))
+            item["image"] = known.get(item["link"]) or _thumbnail(pictures.get(item["link"], ""), deadline)
             missing_images += not item["image"]
 
         with transaction.atomic():
@@ -141,51 +167,97 @@ def run(trigger):
             detail += f" {missing_images} sans vignette."
         outcome = Outcome(True, detail)
 
-    ArticleImport.objects.create(
-        trigger=ATTRIBUTION.get(trigger, trigger), succeeded=outcome.succeeded, detail=outcome.detail[:500]
-    )
-    # The history is a status, not an archive.
-    stale = ArticleImport.objects.values_list("pk", flat=True)[50:]
-    ArticleImport.objects.filter(pk__in=list(stale)).delete()
-    # Only this process; other instances catch up within the TTL.
-    cache.delete(ARTICLES_CACHE_KEY)
+    try:
+        ArticleImport.objects.create(
+            trigger=ATTRIBUTION.get(trigger, trigger), succeeded=outcome.succeeded, detail=outcome.detail[:500]
+        )
+        # The history is a status, not an archive.
+        stale = ArticleImport.objects.values_list("pk", flat=True)[50:]
+        ArticleImport.objects.filter(pk__in=list(stale)).delete()
+    except Exception:
+        # The outcome still reaches whoever asked, whatever the database says.
+        logger.exception("Blog import could not be recorded")
     return outcome
 
 
-def _fetch(url, limit):
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only where `_fetch` itself would go."""
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        _check_address(newurl)
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_Redirects)
+
+
+def _open(request, timeout):
+    return _OPENER.open(request, timeout=timeout)
+
+
+def _check_address(url):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS:
+        raise ImportFailed(f"Adresse refusée : {parts.scheme}://{parts.hostname}")
+
+
+def _fetch(url, limit, deadline):
+    """The body at `url`, at most `limit` bytes, before `deadline` or never.
+
+    Read in chunks so that a server trickling bytes in cannot hold the import
+    past its budget: each read only waits for what is left of it.
+    """
+    _check_address(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise ImportFailed(f"Réponse trop volumineuse : {url}")
-    return data
+    chunks, size = [], 0
+    with _open(request, timeout=_remaining(deadline)) as response:
+        while chunk := response.read(64 * 1024):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > limit:
+                raise ImportFailed("Réponse trop volumineuse.")
+            _remaining(deadline)
+    return b"".join(chunks)
 
 
-def _read_feed(url):
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise ImportFailed("Le blog a mis trop de temps à répondre.")
+    return min(TIMEOUT, left)
+
+
+def _read_feed(url, deadline):
     """The feed's most recent articles, newest first, and the address of the
     blog's own listing page (the channel's `<link>`), or `ImportFailed`."""
     try:
-        data = _fetch(url, MAX_FEED_BYTES)
+        validate_feed_url(url)
+    except ValidationError as error:
+        raise ImportFailed(error.messages[0]) from error
+    try:
+        data = _fetch(url, MAX_FEED_BYTES, deadline)
     except ImportFailed:
         raise
     except Exception as error:
-        raise ImportFailed(f"Flux injoignable ({error.__class__.__name__}).") from error
+        # The editor sees this; the cause, which may name hosts or addresses,
+        # goes to the logs only.
+        logger.warning("Blog feed unreachable: %r", error)
+        raise ImportFailed("Flux injoignable.") from error
 
-    # An RSS feed has no business declaring entities, and refusing them up
-    # front keeps entity-expansion attacks out of the parser entirely.
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-        raise ImportFailed("Flux refusé : il déclare un DOCTYPE.")
     try:
-        channel = ElementTree.fromstring(data).find("channel")
-    except ElementTree.ParseError as error:
+        # defusedxml refuses a DTD, entities and external references,
+        # whatever the document's encoding: an RSS feed has use for neither.
+        channel = DefusedElementTree.fromstring(data, forbid_dtd=True).find("channel")
+    except DTDForbidden as error:
+        raise ImportFailed("Flux refusé : il déclare un DOCTYPE.") from error
+    except (ElementTree.ParseError, DefusedXmlException) as error:
         raise ImportFailed("Flux illisible : ce n'est pas du XML valide.") from error
     if channel is None:
         raise ImportFailed("Flux illisible : ce n'est pas un flux RSS.")
 
-    host = urllib.parse.urlsplit(url).hostname
     items = []
     for element in channel.iter("item"):
-        item = _item(element, host)
+        item = _item(element, BLOG_HOST)
         if item is not None:
             items.append(item)
     if not items:
@@ -194,7 +266,7 @@ def _read_feed(url):
         raise ImportFailed("Le flux ne contient aucun article : rien n'a été modifié.")
     items.sort(key=lambda item: item["published_at"], reverse=True)
     listing = (channel.findtext("link") or "").strip()
-    if urllib.parse.urlsplit(listing).hostname != host:
+    if urllib.parse.urlsplit(listing).hostname != BLOG_HOST:
         listing = ""
     return items[:MAX_ARTICLES], listing
 
@@ -218,7 +290,7 @@ def _item(element, host):
     return {
         "link": link[:500],
         "title": title[:300],
-        "summary": (element.findtext("description") or "").strip(),
+        "summary": Truncator(strip_tags(element.findtext("description") or "").strip()).chars(SUMMARY_LENGTH),
         "published_at": published_at,
     }
 
@@ -248,7 +320,7 @@ class _ListingCards(HTMLParser):
             self.cards[-1]["image"] = attrs.get("src") or ""
 
 
-def _listing_pictures(listing):
+def _listing_pictures(listing, deadline):
     """Article link -> picture address, as the blog's listing shows them.
 
     Empty when there is no listing or it cannot be read: articles then come
@@ -258,14 +330,14 @@ def _listing_pictures(listing):
         return {}
     try:
         parser = _ListingCards(listing)
-        parser.feed(_fetch(listing, MAX_PAGE_BYTES).decode("utf-8", "replace"))
+        parser.feed(_fetch(listing, MAX_PAGE_BYTES, deadline).decode("utf-8", "replace"))
     except (ImportFailed, OSError, ValueError) as error:
-        logger.warning("Blog listing unreadable at %s: %s", listing, error)
+        logger.warning("Blog listing unreadable at %s: %r", listing, error)
         return {}
     return {card["link"]: card["image"] for card in parser.cards if card["link"] and card["image"]}
 
 
-def _thumbnail(source):
+def _thumbnail(source, deadline):
     """The picture at `source`, stored as an upload, or `""`.
 
     Copied rather than linked: the blog serves its images through signed
@@ -275,8 +347,9 @@ def _thumbnail(source):
     if not source or not settings.UPLOADS_ENABLED or urllib.parse.urlsplit(source).scheme != "https":
         return ""
     try:
-        data = _fetch(source, uploads.MAX_BYTES)
+        data = _fetch(source, uploads.MAX_BYTES, deadline)
         return uploads.store(ContentFile(data), max_width=IMAGE_MAX_WIDTH, ratio=IMAGE_RATIO)
     except (ImportFailed, ValidationError, OSError, ValueError) as error:
-        logger.warning("No thumbnail from %s: %s", source.split("?")[0], error)
+        # Without the query string: it is a signature, valid for an hour.
+        logger.warning("No thumbnail from %s: %r", source.split("?")[0], error)
         return ""
