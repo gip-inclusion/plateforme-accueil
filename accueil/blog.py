@@ -11,7 +11,7 @@ on a schedule and on demand, never while serving a visitor:
 - a developer runs `manage.py import_blog`.
 
 All three call `run()`. The page itself only calls `latest()`, which reads
-the database through a short cache and falls back to no articles at all — the
+the database and falls back to no articles at all — the
 section then shows its link to the blog alone. Like every other read of the
 database, it must never stop the page from rendering.
 """
@@ -27,7 +27,6 @@ from xml.etree import ElementTree
 
 from defusedxml import DefusedXmlException, DTDForbidden, ElementTree as DefusedElementTree
 from django.conf import settings
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -41,11 +40,6 @@ logger = logging.getLogger(__name__)
 
 # The section can show up to this many: no point keeping more.
 MAX_ARTICLES = 6
-
-ARTICLES_CACHE_KEY = "blog:articles"
-# Imports are nightly; this only bounds how long an import run from
-# `/edition/` takes to reach every instance (see `content.OVERRIDES_CACHE_TTL`).
-ARTICLES_CACHE_TTL = 60  # seconds
 
 TIMEOUT = 5  # seconds, per request to the blog
 # For the whole import, every request included. The trigger and the
@@ -96,23 +90,14 @@ def latest(count):
     if not settings.DATABASE_CONFIGURED:
         return []
 
-    try:
-        articles = cache.get(ARTICLES_CACHE_KEY)
-    except Exception:
-        articles = None  # a cache outage must not take the page down
-    if articles is None:
-        from accueil.models import Article
+    from accueil.models import Article
 
-        try:
-            articles = list(Article.objects.values("link", "title", "summary", "published_at", "image")[:MAX_ARTICLES])
-        except Exception:
-            # Unreachable database, missing table: not cached, so it self-heals.
-            return []
-        try:
-            cache.set(ARTICLES_CACHE_KEY, articles, ARTICLES_CACHE_TTL)
-        except Exception:
-            pass
-    return articles[:count]
+    # Not cached here: the page around it already is, for a minute (`views.index`),
+    # and a second cache would only double how long an import takes to show.
+    try:
+        return list(Article.objects.values("link", "title", "summary", "published_at", "image")[:count])
+    except Exception:
+        return []  # unreachable database, missing table
 
 
 def validate_feed_url(url):

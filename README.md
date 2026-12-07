@@ -141,13 +141,19 @@ le site institutionnel. La page ne va jamais les chercher pendant une requête :
 `accueil/blog.py` lit le flux RSS du blog, recopie l'image d'aperçu de chaque
 article telle que la page d'accueil du blog la montre (le flux n'en contient
 pas, et l'adresse d'origine expire au bout d'une heure), et range le tout en
-base. Un article sans image d'aperçu s'affiche sans vignette. La page lit la base à travers un cache court. Sans base,
-ou tant qu'aucun import n'a réussi, la section n'affiche que son bouton vers le
-blog.
+base. Un article sans image d'aperçu s'affiche sans vignette. Un import
+apparaît sur la page dans la minute, le temps que le cache de la page expire.
+Sans base, ou tant qu'aucun import n'a réussi, la section n'affiche que son
+bouton vers le blog.
 
 Un import échoué (blog injoignable, flux vide ou illisible) ne touche à rien :
 les articles du dernier import réussi restent affichés. Un article retiré du
 flux disparaît de la page à l'import suivant.
+
+Un import ne parle qu'en HTTPS, et seulement au blog (`inclusion.gouv.fr`) et
+au stockage de ses images, redirections comprises : l'adresse du flux se
+change dans `/edition/`, mais pas pour un autre site. Il s'arrête au bout de
+20 secondes, bien avant que gunicorn ne coupe la requête qui l'a lancé.
 
 L'import se lance de trois façons :
 

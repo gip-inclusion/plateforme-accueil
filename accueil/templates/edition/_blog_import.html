@@ -2,7 +2,8 @@
   <h2>Articles importés</h2>
   <p>
     Les articles viennent du flux du blog, importé chaque nuit. Un article
-    publié sur le blog apparaît donc le lendemain, ou tout de suite avec ce bouton.
+    publié sur le blog apparaît donc le lendemain, ou avec ce bouton dans la
+    minute qui suit.
   </p>
   {% if last_import %}
     <p class="import-blog__etat{% if not last_import.succeeded %} import-blog__etat--echec{% endif %}">
