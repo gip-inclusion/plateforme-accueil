@@ -200,19 +200,28 @@ p {
 
 /* ==========================================================================
    Module: bouton
+   The `btn btn-lg` of itou-theme, the platform's own buttons, so the page's
+   calls to action look like the ones the visitor lands on: 48px high, bold
+   1rem, 0.25rem corners. Values read from the vendored build
+   (static/vendor/theme-inclusion/stylesheets/app.css, `.btn` and `.btn-lg`),
+   not imported: the public page never loads the theme.
    ========================================================================== */
 
 .bouton {
+  /* The page has no global border-box, unlike Bootstrap: without this the
+     padding and border add up on top of the 48px and the button stands 60px. */
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.5rem;
-  min-height: 44px;
-  padding: 0.5rem 1.25rem;
+  min-height: 48px;
+  padding: 0.3rem 1rem;
   background: var(--button);
   color: #fff;
   border: 1px solid var(--button);
-  border-radius: var(--radius-lg);
-  font: 500 0.9375rem var(--font-sans);
+  border-radius: 0.25rem;
+  font: 700 1rem/1.4 var(--font-sans);
   text-decoration: none;
   cursor: pointer;
   transition: var(--transition);
@@ -227,9 +236,6 @@ p {
   background: #fff;
   color: var(--button);
   border-color: #fff;
-  min-height: 48px;
-  padding: 0.625rem 1.625rem;
-  font-size: 1rem;
 }
 
 /* ==========================================================================
@@ -1384,12 +1390,6 @@ p {
 
 .type-tag .icone {
   color: var(--tertiary);
-}
-
-.recherche-cta {
-  min-height: 48px;
-  padding: 0.625rem 1.5rem;
-  font-size: 1rem;
 }
 
 /* City text field, reused inside the "which city?" modal (js/villes.js). */
