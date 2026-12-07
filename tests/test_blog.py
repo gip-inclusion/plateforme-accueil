@@ -395,6 +395,7 @@ def test_the_trigger_is_refused_without_the_token(client, network):
 @override_settings(BLOG_IMPORT_TOKEN="")
 def test_the_trigger_does_not_exist_until_a_token_is_set(client, network):
     assert client.post("/blog/import", headers={"Authorization": "Bearer "}).status_code == 404
+    assert client.get("/blog/import").status_code == 404
 
 
 @pytest.mark.django_db

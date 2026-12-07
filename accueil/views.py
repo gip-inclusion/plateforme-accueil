@@ -4,11 +4,10 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import logout
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import cache_page
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
 
 from accueil import blog, cities as city_lookup, content, platform_urls
 from accueil.sections.hero import Hero
@@ -74,7 +73,6 @@ def search(request):
 
 
 @csrf_exempt  # called by a scheduler, which has no session: the token is the guard
-@require_POST
 def blog_import(request):
     """Import the blog's feed now. Called every night by a Scaleway CRON trigger.
 
@@ -85,6 +83,10 @@ def blog_import(request):
     token = settings.BLOG_IMPORT_TOKEN
     if not token or not settings.DATABASE_CONFIGURED:
         raise Http404
+    # Checked after the 404, not by `require_POST`: an unconfigured deploy
+    # must not even say that this address answers POST.
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
     expected = f"Bearer {token}".encode()
     if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected):
         return HttpResponse(status=403)
