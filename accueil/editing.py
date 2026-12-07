@@ -31,6 +31,7 @@ from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csp import csp_override
 from django.views.decorators.http import require_POST
 
+from accueil import blog
 from accueil.forms import item_form_class, section_form_class
 from accueil.lists import _digest, _list_field, _override_is_unreadable, list_values, save_list
 from accueil.models import Page, Section
@@ -615,8 +616,23 @@ def section(request, pk):
             "overridden": overridden,
             "boards": boards,
             "unreadable_lists": unreadable,
+            "panel": declared.editing_panel,
+            **(declared.editing_context() if declared.editing_panel else {}),
         },
     )
+
+
+@editor_view(post_only=True)
+def blog_import(request):
+    """The blog section's « Importer maintenant »: for the article published
+    this morning, without waiting for the night."""
+    outcome = blog.run("edition")
+    if outcome.succeeded:
+        messages.success(request, f"Import réussi : {outcome.detail}")
+    else:
+        messages.error(request, f"L'import a échoué : {outcome.detail} Les articles déjà importés restent affichés.")
+    row = Section.objects.filter(page__slug="accueil", kind="blog").first()
+    return redirect("edition:section", pk=row.pk) if row else redirect("edition:plan")
 
 
 def _field_label(row, name):

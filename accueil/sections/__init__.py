@@ -1,5 +1,7 @@
 from accueil.sections.base import (
     Credit,
+    ExternalUrl,
+    FeedUrl,
     Icon,
     Illustration,
     ListField,
@@ -15,6 +17,7 @@ from accueil.sections.base import (
 # `position` decides the page layout.
 from accueil.sections import (  # noqa: E402,F401  isort:skip
     advisors,
+    blog,
     features,
     figures,
     hero,
@@ -27,6 +30,8 @@ from accueil.sections import (  # noqa: E402,F401  isort:skip
 
 __all__ = [
     "Credit",
+    "ExternalUrl",
+    "FeedUrl",
     "Icon",
     "Illustration",
     "ListField",

@@ -19,6 +19,7 @@ from functools import lru_cache
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 
 
 # The sprite is the only place the page draws an icon from, so its symbol ids
@@ -110,6 +111,28 @@ class PlatformPath(forms.RegexField):
             error_messages={"invalid": "Indiquez un chemin commençant par « / », sans nom de domaine."},
             **kwargs,
         )
+
+
+class ExternalUrl(forms.URLField):
+    """Where a link goes *off the platform*, as a full `https://` URL.
+
+    The counterpart of `PlatformPath`, for a site no environment of the
+    platform serves (the « Pratiques métier » blog, say): there is no
+    deployment to follow, so the host is part of the value. Only `https` is
+    accepted — a page embedded on public sites links nowhere in clear text.
+    """
+
+    default_validators = [URLValidator(schemes=["https"])]
+    # Keyed "invalid" like the validator's error, so this message replaces it.
+    default_error_messages = {"invalid": "Indiquez une adresse complète commençant par « https:// »."}
+
+
+class FeedUrl(ExternalUrl):
+    """An address the code *reads from*, never one the page shows — a feed.
+
+    Kept apart from `ExternalUrl` so that the checks which expect every
+    declared text to reach the page know to leave it out, like a `Reference`.
+    """
 
 
 class Illustration(forms.CharField):
@@ -296,6 +319,10 @@ class SectionType:
     template = ""
     anchor = ""  # the section's HTML id, used as a page anchor
     modifiers = ""  # extra CSS classes on the <section>
+    # A template included under the section's form in `/edition/`, for what a
+    # section manages besides its fields (the blog's import, say). It reads
+    # what `editing_context()` returns.
+    editing_panel = ""
 
     class Form(forms.Form):
         """Editable fields. Empty means nothing is editable yet — and that is a
@@ -333,6 +360,11 @@ class SectionType:
         # Copied: `initial` on a list field is a mutable class attribute, and a
         # section must never be able to mutate it for the whole process.
         return {name: copy.deepcopy(field.initial) for name, field in cls.Form.base_fields.items()}
+
+    @classmethod
+    def editing_context(cls):
+        """What `editing_panel` needs, computed when its screen is shown."""
+        return {}
 
     def __repr__(self):
         return f"<{type(self).__name__} {self.key}>"

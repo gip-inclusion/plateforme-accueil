@@ -11,6 +11,7 @@ urlpatterns = [
     path("", views.index, name="index"),
     path("api/cities", views.cities, name="cities"),
     path("search", views.search, name="search"),
+    path("blog/import", views.blog_import, name="blog-import"),
 ]
 
 if settings.LOCAL_UPLOADS_ENABLED:

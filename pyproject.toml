@@ -11,6 +11,7 @@ dependencies = [
     "whitenoise>=6.8",
     "django-storages[s3]>=1.14",
     "pillow>=11.0",
+    "defusedxml>=0.7",
 ]
 
 [dependency-groups]

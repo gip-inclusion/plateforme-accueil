@@ -240,3 +240,7 @@ LOCAL_UPLOADS_ENABLED = os.environ.get("LOCAL_UPLOADS_ENABLED", "") == "1"
 UPLOADS_ENABLED = S3_CONFIGURED or LOCAL_UPLOADS_ENABLED
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Guards `/blog/import`, the nightly import of the « Pratiques métier » blog
+# (see accueil/blog.py), called by a CRON trigger: unset, that route answers 404.
+BLOG_IMPORT_TOKEN = os.environ.get("BLOG_IMPORT_TOKEN", "")

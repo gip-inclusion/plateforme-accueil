@@ -1,0 +1,34 @@
+{% load illustrations %}
+<section class="section {{ section.modifiers }}" id="{{ section.anchor }}">
+  <div class="section__contenu">
+    <p class="section__surtitre">{{ content.kicker }}</p>
+    <h2 class="section__titre">{{ content.title }}</h2>
+    <p class="section__intro">{{ content.intro }}</p>
+    {% with articles=section.articles %}
+      {% if articles %}
+        <ul class="articles__liste">
+          {% for article in articles %}
+            <li>
+              <a class="article" href="{{ article.link }}" target="_top" rel="external"
+                 data-matomo-category="{{ section.anchor }}" data-matomo-action="article" data-matomo-name="{{ article.title }}">
+                {% with image=article.image|illustration %}
+                  {% if image %}<img class="article__image" src="{{ image }}" alt="" width="900" height="506" loading="lazy">{% endif %}
+                {% endwith %}
+                <div class="article__corps">
+                  <time class="article__date" datetime="{{ article.published_at|date:'Y-m-d' }}">{{ article.published_at|date:"j F Y" }}</time>
+                  <h3 class="article__titre">{{ article.title }}</h3>
+                  {% if article.summary %}<p class="article__chapo">{{ article.summary }}</p>{% endif %}
+                </div>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endwith %}
+    <a class="bouton articles__cta" href="{{ content.cta_href }}" target="_top" rel="external"
+       data-matomo-category="{{ section.anchor }}" data-matomo-action="blog" data-matomo-name="{{ content.cta_label }}">
+      <span>{{ content.cta_label }}</span>
+      <svg class="icone" aria-hidden="true"><use href="#ri-arrow-right-line"/></svg>
+    </a>
+  </div>
+</section>

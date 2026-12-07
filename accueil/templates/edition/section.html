@@ -35,6 +35,8 @@
     </div>
   </form>
 
+  {% if panel %}{% include panel %}{% endif %}
+
   {% for name, info in unreadable_lists.items %}
     <section class="liste-illisible c-box" id="liste-illisible-{{ name }}">
       <p>
