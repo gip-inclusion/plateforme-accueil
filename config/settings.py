@@ -241,8 +241,6 @@ UPLOADS_ENABLED = S3_CONFIGURED or LOCAL_UPLOADS_ENABLED
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# The « Pratiques métier » blog, whose latest articles the page shows (see
-# accueil/blog.py). The token guards `/blog/import`, called by the nightly
-# CRON trigger: unset, that route answers 404.
-BLOG_FEED_URL = os.environ.get("BLOG_FEED_URL", "https://inclusion.gouv.fr/pratiques-metier/rss/")
+# Guards `/blog/import`, the nightly import of the « Pratiques métier » blog
+# (see accueil/blog.py), called by a CRON trigger: unset, that route answers 404.
 BLOG_IMPORT_TOKEN = os.environ.get("BLOG_IMPORT_TOKEN", "")

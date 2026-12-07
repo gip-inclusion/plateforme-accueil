@@ -138,9 +138,10 @@ comme du JSON brut : c'est un plancher, pas une cible.
 La section `blog` affiche les derniers articles du blog
 [Pratiques métier](https://inclusion.gouv.fr/pratiques-metier/), hébergé sur
 le site institutionnel. La page ne va jamais les chercher pendant une requête :
-`accueil/blog.py` lit le flux RSS du blog, recopie la vignette de chaque
-article (l'`og:image`, dont l'adresse d'origine expire au bout d'une heure) et
-range le tout en base. La page lit la base à travers un cache court. Sans base,
+`accueil/blog.py` lit le flux RSS du blog, recopie l'image d'aperçu de chaque
+article telle que la page d'accueil du blog la montre (le flux n'en contient
+pas, et l'adresse d'origine expire au bout d'une heure), et range le tout en
+base. Un article sans image d'aperçu s'affiche sans vignette. La page lit la base à travers un cache court. Sans base,
 ou tant qu'aucun import n'a réussi, la section n'affiche que son bouton vers le
 blog.
 
@@ -157,8 +158,7 @@ L'import se lance de trois façons :
   `/edition/`, qui affiche aussi la date et le résultat du dernier import ;
 - **en local**, par `python manage.py import_blog`.
 
-Le nombre d'articles affichés se règle dans `/edition/`. L'adresse du flux est
-réglable par la variable `BLOG_FEED_URL`.
+L'adresse du flux et le nombre d'articles affichés se règlent dans `/edition/`.
 
 ## Mesure d'audience
 

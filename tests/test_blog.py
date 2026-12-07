@@ -46,12 +46,25 @@ def _png():
     return buffer.getvalue()
 
 
-class FakeBlog:
-    """Stands in for the network: a feed, article pages, and their images."""
+def _listing(*slugs):
+    """The blog's listing page: one DSFR card per article, its picture last."""
+    cards = "".join(
+        f"""<div class="fr-col"><div class="fr-card fr-enlarge-link"><div class="fr-card__body">
+        <h3 class="fr-card__title"><a href="/pratiques-metier/{slug}/">Article {slug}</a></h3></div>
+        <div class="fr-card__header"><div class="fr-card__img">
+        <img class="fr-responsive-img" src="https://images.example/{slug}.png?a=1&amp;b=2" alt=""></div></div>
+        </div></div>"""
+        for slug in slugs
+    )
+    return f'<html><head><meta property="og:image" content="https://images.example/site.png"></head><body>{cards}</body></html>'
 
-    def __init__(self, feed, *, image=True):
+
+class FakeBlog:
+    """Stands in for the network: a feed, the blog's listing, and pictures."""
+
+    def __init__(self, feed, *, pictures=("un", "deux", "trois", "quatre")):
         self.feed = feed
-        self.image = image
+        self.pictures = pictures
         self.requested = []
 
     def __call__(self, request, timeout=None):
@@ -63,9 +76,8 @@ class FakeBlog:
             return io.BytesIO(self.feed)
         if url.startswith("https://images.example/"):
             return io.BytesIO(_png())
-        if url.startswith(BLOG):
-            meta = f'<meta property="og:image" content="https://images.example/{url[-6:-1]}.png?a=1&amp;b=2" />'
-            return io.BytesIO(f"<html><head>{meta if self.image else ''}</head></html>".encode())
+        if url == BLOG:
+            return io.BytesIO(_listing(*self.pictures).encode())
         raise urllib.error.URLError(f"unexpected {url}")
 
 
@@ -197,26 +209,40 @@ def test_a_failed_import_keeps_what_was_there(client, network, page, feed, reaso
 
 
 @pytest.mark.django_db
-def test_a_thumbnail_is_copied_once_from_the_sharing_image(client, network, uploads, page):
+def test_a_thumbnail_is_copied_once_from_the_blog_listing(client, network, uploads, page):
     blog.run("command")
 
     article = Article.objects.first()
     assert article.image.startswith("uploads/") and article.image.endswith(".webp")
     assert (uploads / article.image).exists()
     with Image.open(uploads / article.image) as stored:
-        assert stored.size == (blog.IMAGE_MAX_WIDTH, round(blog.IMAGE_MAX_WIDTH * 21 / 40))
-    # The signed, expiring URL is fetched once, unescaped, and never stored.
-    assert "https://images.example/uatre.png?a=1&b=2" in network.requested
+        assert stored.size == (blog.IMAGE_MAX_WIDTH, round(blog.IMAGE_MAX_WIDTH * 9 / 16))
+    # The signed, expiring URL is fetched once, unescaped, and never stored;
+    # the site-wide sharing image is never taken for an article's own.
+    assert "https://images.example/quatre.png?a=1&b=2" in network.requested
+    assert "https://images.example/site.png" not in network.requested
     assert "images.example" not in client.get("/").content.decode()
 
     network.requested.clear()
     blog.run("command")
-    assert not [url for url in network.requested if "images.example" in url]
+    assert network.requested == [FEED_URL]  # nothing missing: not even the listing
+
+
+@pytest.mark.django_db
+def test_a_picture_missing_from_the_listing_is_retried_next_time(network, uploads):
+    network.pictures = ("un", "deux", "trois")
+    outcome = blog.run("command")
+    assert outcome.succeeded and "1 sans vignette" in outcome.detail
+    assert Article.objects.get(title="Article quatre").image == ""
+
+    network.pictures = ("un", "deux", "trois", "quatre")
+    blog.run("command")
+    assert Article.objects.get(title="Article quatre").image.startswith("uploads/")
 
 
 @pytest.mark.django_db
 def test_an_article_without_a_picture_is_still_imported(network, uploads):
-    network.image = False
+    network.pictures = ()
     outcome = blog.run("command")
     assert outcome.succeeded and "4 sans vignette" in outcome.detail
     assert set(Article.objects.values_list("image", flat=True)) == {""}
@@ -227,6 +253,30 @@ def test_without_uploads_no_picture_is_fetched(network):
     with override_settings(UPLOADS_ENABLED=False):
         blog.run("command")
     assert network.requested == [FEED_URL]
+
+
+# Where the feed is ----------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_feed_address_is_set_in_the_section(network, page):
+    other = "https://inclusion.gouv.fr/autre-blog/rss/"
+    Section.objects.filter(kind="blog").update(content={"feed_url": other})
+    outcome = blog.run("command")
+    assert not outcome.succeeded  # the fake blog only knows the default feed
+    assert network.requested == [other]
+
+
+@pytest.mark.django_db
+def test_the_feed_address_must_be_https(editor, client):
+    client.force_login(editor)
+    row = Section.objects.get(kind="blog")
+    data = {"position": row.position, "active": "on", "title": "Pratiques métier", "count": 3}
+    data |= {"cta_label": "Lire", "cta_href": BLOG, "feed_url": "http://inclusion.gouv.fr/pratiques-metier/rss/"}
+    response = client.post(reverse("edition:section", args=[row.pk]), data)
+    assert response.status_code == 200 and "https://" in response.content.decode()
+    row.refresh_from_db()
+    assert "feed_url" not in row.content
 
 
 # The nightly trigger ----------------------------------------------------------

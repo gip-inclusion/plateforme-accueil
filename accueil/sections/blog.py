@@ -7,7 +7,7 @@ the blog's feed. What an editor sets here is the framing, and how many show.
 from django import forms
 
 from accueil import blog
-from accueil.sections.base import ExternalUrl, SectionType, registry
+from accueil.sections.base import ExternalUrl, FeedUrl, SectionType, registry
 
 
 @registry.register
@@ -46,6 +46,11 @@ class Blog(SectionType):
                 "Des articles concrets et des retours de terrain pour vous aider à orienter, "
                 "accompagner et recruter au quotidien."
             ),
+        )
+        feed_url = FeedUrl(
+            label="Adresse du flux RSS du blog",
+            help_text="Les articles sont importés depuis ce flux, chaque nuit ou avec le bouton « Importer maintenant ».",
+            initial="https://inclusion.gouv.fr/pratiques-metier/rss/",
         )
         count = forms.IntegerField(
             label="Nombre d’articles affichés",

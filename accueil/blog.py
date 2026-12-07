@@ -3,7 +3,8 @@ has to reach it.
 
 The blog lives on inclusion.gouv.fr, a Sites Conformes (Wagtail) instance we
 deploy unmodified, so it cannot tell us when it publishes. We read its RSS
-feed instead, on a schedule and on demand, never while serving a visitor:
+feed instead — whose address an editor sets in the section, in `/edition/` —
+on a schedule and on demand, never while serving a visitor:
 
 - a Scaleway CRON trigger posts to `/blog/import` every night (see `views.py`);
 - an editor presses « Importer maintenant » in `/edition/`;
@@ -48,10 +49,11 @@ MAX_PAGE_BYTES = 2 * 1024 * 1024
 
 # `.article__image` renders at most ~448px wide: full width of a one-column
 # grid just under the 30rem breakpoint (480px minus the 2 × 1rem section
-# padding). Twice that for dense screens, rounded up. 40:21 is the shape of
-# the blog's own `og:image` (1200 × 630), so nothing is cropped away.
+# padding). Twice that for dense screens, rounded up. 16:9 is the crop the
+# blog's own listing applies to the same pictures (DSFR `fr-card__img`), so
+# both show the same part of each.
 IMAGE_MAX_WIDTH = 900
-IMAGE_RATIO = (40, 21)
+IMAGE_RATIO = (16, 9)
 
 # Sent instead of urllib's default. ASCII only: Scaleway's object storage, which
 # serves the blog's images, answers 500 to a header with an accented letter.
@@ -94,6 +96,15 @@ def latest(count):
     return articles[:count]
 
 
+def feed_url():
+    """The feed's address: the code's default, or what an editor set instead."""
+    from accueil.models import Section
+    from accueil.sections.blog import Blog
+
+    row = Section.objects.filter(page__slug="accueil", kind=Blog.key).first()
+    return Blog(row.content if row else None).content["feed_url"]
+
+
 def run(trigger):
     """Import the feed, record how it went, and say so.
 
@@ -103,13 +114,14 @@ def run(trigger):
     from accueil.models import Article, ArticleImport
 
     try:
-        items = _read_feed(settings.BLOG_FEED_URL)
+        items, listing = _read_feed(feed_url())
         known = dict(Article.objects.filter(link__in=[item["link"] for item in items]).values_list("link", "image"))
+        # A thumbnail is fetched once: the blog does not change an article's
+        # picture, and a nightly re-download would be waste.
+        pictures = _listing_pictures(listing) if any(not known.get(item["link"]) for item in items) else {}
         missing_images = 0
         for item in items:
-            # A thumbnail is fetched once: the blog does not change an
-            # article's picture, and a nightly re-download would be waste.
-            item["image"] = known.get(item["link"]) or _thumbnail(item["link"])
+            item["image"] = known.get(item["link"]) or _thumbnail(pictures.get(item["link"], ""))
             missing_images += not item["image"]
 
         with transaction.atomic():
@@ -150,7 +162,8 @@ def _fetch(url, limit):
 
 
 def _read_feed(url):
-    """The feed's most recent articles, newest first, or `ImportFailed`."""
+    """The feed's most recent articles, newest first, and the address of the
+    blog's own listing page (the channel's `<link>`), or `ImportFailed`."""
     try:
         data = _fetch(url, MAX_FEED_BYTES)
     except ImportFailed:
@@ -180,7 +193,10 @@ def _read_feed(url):
         # a broken feed, and emptying the section would be the wrong answer.
         raise ImportFailed("Le flux ne contient aucun article : rien n'a été modifié.")
     items.sort(key=lambda item: item["published_at"], reverse=True)
-    return items[:MAX_ARTICLES]
+    listing = (channel.findtext("link") or "").strip()
+    if urllib.parse.urlsplit(listing).hostname != host:
+        listing = ""
+    return items[:MAX_ARTICLES], listing
 
 
 def _item(element, host):
@@ -207,35 +223,60 @@ def _item(element, host):
     }
 
 
-class _OpenGraphImage(HTMLParser):
-    """Reads `<meta property="og:image">` from an article's page."""
+class _ListingCards(HTMLParser):
+    """Pairs each article with its picture on the blog's listing page.
 
-    def __init__(self):
+    The feed carries no picture, and every article's `og:image` is the same
+    site-wide one: the picture an editor chose for an article only shows on
+    the listing, as a DSFR card (`fr-card`) holding both the article's link
+    and its `<img>`. Cards do not nest, so the first link and the first image
+    met after a card opens belong to it.
+    """
+
+    def __init__(self, base):
         super().__init__()
-        self.url = ""
+        self.base = base
+        self.cards = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "meta" and attrs.get("property") == "og:image" and not self.url:
-            self.url = attrs.get("content") or ""
+        if tag == "div" and "fr-card" in (attrs.get("class") or "").split():
+            self.cards.append({"link": "", "image": ""})
+        elif self.cards and tag == "a" and not self.cards[-1]["link"]:
+            self.cards[-1]["link"] = urllib.parse.urljoin(self.base, attrs.get("href") or "")
+        elif self.cards and tag == "img" and not self.cards[-1]["image"]:
+            self.cards[-1]["image"] = attrs.get("src") or ""
 
 
-def _thumbnail(link):
-    """The article's sharing image, stored as an upload, or `""`.
+def _listing_pictures(listing):
+    """Article link -> picture address, as the blog's listing shows them.
+
+    Empty when there is no listing or it cannot be read: articles then come
+    in without a picture, and are retried at the next import.
+    """
+    if not listing or not settings.UPLOADS_ENABLED:
+        return {}
+    try:
+        parser = _ListingCards(listing)
+        parser.feed(_fetch(listing, MAX_PAGE_BYTES).decode("utf-8", "replace"))
+    except (ImportFailed, OSError, ValueError) as error:
+        logger.warning("Blog listing unreadable at %s: %s", listing, error)
+        return {}
+    return {card["link"]: card["image"] for card in parser.cards if card["link"] and card["image"]}
+
+
+def _thumbnail(source):
+    """The picture at `source`, stored as an upload, or `""`.
 
     Copied rather than linked: the blog serves its images through signed
     bucket URLs that expire within the hour. Never fatal — a missing picture
     leaves a card without one, not the page without articles.
     """
-    if not settings.UPLOADS_ENABLED:
+    if not source or not settings.UPLOADS_ENABLED or urllib.parse.urlsplit(source).scheme != "https":
         return ""
     try:
-        parser = _OpenGraphImage()
-        parser.feed(_fetch(link, MAX_PAGE_BYTES).decode("utf-8", "replace"))
-        if urllib.parse.urlsplit(parser.url).scheme != "https":
-            return ""
-        data = _fetch(parser.url, uploads.MAX_BYTES)
+        data = _fetch(source, uploads.MAX_BYTES)
         return uploads.store(ContentFile(data), max_width=IMAGE_MAX_WIDTH, ratio=IMAGE_RATIO)
     except (ImportFailed, ValidationError, OSError, ValueError) as error:
-        logger.warning("No thumbnail for %s: %s", link, error)
+        logger.warning("No thumbnail from %s: %s", source.split("?")[0], error)
         return ""
