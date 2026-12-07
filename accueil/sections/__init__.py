@@ -1,5 +1,6 @@
 from accueil.sections.base import (
     Credit,
+    ExternalUrl,
     Icon,
     Illustration,
     ListField,
@@ -27,6 +28,7 @@ from accueil.sections import (  # noqa: E402,F401  isort:skip
 
 __all__ = [
     "Credit",
+    "ExternalUrl",
     "Icon",
     "Illustration",
     "ListField",
