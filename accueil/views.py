@@ -1,13 +1,16 @@
+import hmac
 import urllib.parse
 from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import logout
-from django.http import JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import cache_page
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 
-from accueil import cities as city_lookup, content, platform_urls
+from accueil import blog, cities as city_lookup, content, platform_urls
 from accueil.sections.hero import Hero
 
 
@@ -68,3 +71,24 @@ def search(request):
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     return redirect(url)
+
+
+@csrf_exempt  # called by a scheduler, which has no session: the token is the guard
+@require_POST
+def blog_import(request):
+    """Import the blog's feed now. Called every night by a Scaleway CRON trigger.
+
+    Answers 404 until both a database and `BLOG_IMPORT_TOKEN` are configured,
+    so an unconfigured deploy exposes nothing. The token travels as
+    `Authorization: Bearer <token>`, a header the trigger is set up to send.
+    """
+    token = settings.BLOG_IMPORT_TOKEN
+    if not token or not settings.DATABASE_CONFIGURED:
+        raise Http404
+    expected = f"Bearer {token}".encode()
+    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected):
+        return HttpResponse(status=403)
+    outcome = blog.run("cron")
+    # A failed import is a failed run for the scheduler too, so it shows in
+    # its logs; the details are recorded for `/edition/` either way.
+    return JsonResponse({"ok": outcome.succeeded, "detail": outcome.detail}, status=200 if outcome.succeeded else 502)

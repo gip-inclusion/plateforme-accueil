@@ -99,3 +99,44 @@ def _forget_cached_overrides(sender, **kwargs):
     from accueil.content import OVERRIDES_CACHE_KEY
 
     cache.delete(OVERRIDES_CACHE_KEY)
+
+
+class Article(models.Model):
+    """A post of the « Pratiques métier » blog, as its feed last listed it.
+
+    Written only by `accueil.blog.run`, never by hand: the blog is the
+    authority, and this table is a copy kept so the page never has to reach it.
+    """
+
+    link = models.URLField(max_length=500, unique=True, verbose_name="adresse")
+    title = models.CharField(max_length=300, verbose_name="titre")
+    summary = models.TextField(blank=True, verbose_name="chapô")
+    published_at = models.DateTimeField(verbose_name="publié le")
+    # An upload key (`uploads/<hash>.webp`), resolved by the `illustration`
+    # filter like any other image of the page. Empty: no thumbnail.
+    image = models.CharField(max_length=200, blank=True, verbose_name="vignette")
+
+    class Meta:
+        verbose_name = "article du blog"
+        verbose_name_plural = "articles du blog"
+        ordering = ["-published_at"]
+
+    def __str__(self):
+        return self.title
+
+
+class ArticleImport(models.Model):
+    """One run of the blog import, kept so the team can see when it last worked."""
+
+    ran_at = models.DateTimeField(auto_now_add=True, verbose_name="lancé le")
+    trigger = models.CharField(max_length=20, verbose_name="déclenché par")
+    succeeded = models.BooleanField(verbose_name="réussi")
+    detail = models.CharField(max_length=500, blank=True, verbose_name="détail")
+
+    class Meta:
+        verbose_name = "import du blog"
+        verbose_name_plural = "imports du blog"
+        ordering = ["-ran_at"]
+
+    def __str__(self):
+        return f"{self.ran_at:%Y-%m-%d %H:%M} ({'réussi' if self.succeeded else 'échec'})"

@@ -106,9 +106,9 @@ def test_index_tags_the_sections_for_analytics(client):
     # reads; without it the click is invisible to the audience measurement.
     body = client.get("/").content.decode()
     assert "/static/accueil/js/analytics.js" in body
-    for category in ["hero", "emplois", "services", "accompagnateurs", "pour-qui"]:
+    for category in ["hero", "emplois", "services", "accompagnateurs", "pratiques-metier", "pour-qui"]:
         assert f'data-matomo-category="{category}"' in body
-    for action in ["onglet", "recherche", "raccourci", "carte", "voir-tout", "inscription"]:
+    for action in ["onglet", "recherche", "raccourci", "carte", "voir-tout", "blog", "inscription"]:
         assert f'data-matomo-action="{action}"' in body
 
 

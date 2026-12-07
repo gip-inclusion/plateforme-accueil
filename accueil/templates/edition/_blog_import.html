@@ -1,0 +1,29 @@
+<section class="import-blog c-box">
+  <h2>Articles importés</h2>
+  <p>
+    Les articles viennent du flux du blog, importé chaque nuit. Un article
+    publié sur le blog apparaît donc le lendemain, ou tout de suite avec ce bouton.
+  </p>
+  {% if last_import %}
+    <p class="import-blog__etat{% if not last_import.succeeded %} import-blog__etat--echec{% endif %}">
+      Dernier import : {{ last_import.ran_at|date:"j F Y à H:i" }} ({{ last_import.trigger }}) —
+      {% if last_import.succeeded %}réussi{% else %}échec{% endif %}. {{ last_import.detail }}
+    </p>
+    {% if not last_import.succeeded and last_success %}
+      <p>Dernier import réussi : {{ last_success.ran_at|date:"j F Y à H:i" }}. Les articles de cette date restent affichés.</p>
+    {% endif %}
+  {% else %}
+    <p>Aucun import n'a encore eu lieu.</p>
+  {% endif %}
+  {% if articles %}
+    <ol class="import-blog__liste">
+      {% for article in articles %}
+        <li><a href="{{ article.link }}" target="_blank" rel="noopener">{{ article.title }}</a> — {{ article.published_at|date:"j F Y" }}</li>
+      {% endfor %}
+    </ol>
+  {% endif %}
+  <form method="post" action="{% url 'edition:blog-import' %}">
+    {% csrf_token %}
+    <button class="btn btn-outline-primary" type="submit">Importer maintenant</button>
+  </form>
+</section>

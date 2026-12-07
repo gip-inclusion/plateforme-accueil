@@ -229,6 +229,27 @@
   justify-content: flex-end;
 }
 
+
+/* Blog import panel ------------------------------------------------------- */
+
+.import-blog {
+  margin-top: 1.5rem;
+}
+
+.import-blog h2 {
+  margin-top: 0;
+  font-size: 1rem;
+}
+
+.import-blog__etat--echec {
+  color: var(--danger, #ce0500);
+  font-weight: 700;
+}
+
+.import-blog__liste {
+  margin: 0 0 1rem;
+}
+
 .revenir {
   margin-top: 1.5rem;
 }

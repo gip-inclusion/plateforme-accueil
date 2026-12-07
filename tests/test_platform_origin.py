@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import override_settings
 
+from accueil.sections import ExternalUrl
 from accueil.sections.hero import Hero
 
 
@@ -16,7 +17,41 @@ EMPLOI = Hero.searches["emploi"].results_path
 
 
 def _links(body):
-    return re.findall(r'<a\b[^>]*\bhref="(https?://[^"]+)"', body)
+    """Every absolute link meant to reach the platform.
+
+    A link that leaves the platform on purpose (the blog) says so with
+    `rel="external"`: it keeps its own host whatever embeds the page.
+    """
+    anchors = re.findall(r"<a\b[^>]*>", body)
+    return [
+        match.group(1)
+        for anchor in anchors
+        if 'rel="external"' not in anchor and (match := re.search(r'\bhref="(https?://[^"]+)"', anchor))
+    ]
+
+
+def _external_links(body):
+    return [
+        match.group(1)
+        for anchor in re.findall(r"<a\b[^>]*>", body)
+        if 'rel="external"' in anchor and (match := re.search(r'\bhref="([^"]+)"', anchor))
+    ]
+
+
+def test_an_external_link_keeps_its_own_host(client):
+    # The blog lives off the platform: following the embedding environment
+    # would send the visitor to a path no deployment of the platform serves.
+    links = _external_links(client.get("/", {"host": DEMO}).content.decode())
+    assert links
+    assert all(link.startswith("https://inclusion.gouv.fr/") for link in links)
+
+
+def test_an_external_link_must_be_https():
+    field = ExternalUrl()
+    assert field.clean("https://inclusion.gouv.fr/pratiques-metier/") == "https://inclusion.gouv.fr/pratiques-metier/"
+    for pasted in ("http://inclusion.gouv.fr/pratiques-metier/", "javascript:alert(1)", "/pratiques-metier/"):
+        with pytest.raises(ValidationError, match="https://"):
+            field.clean(pasted)
 
 
 def test_the_page_links_to_the_default_platform_when_no_host_says_otherwise(client):

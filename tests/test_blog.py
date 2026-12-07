@@ -1,0 +1,314 @@
+"""The « Pratiques métier » articles: imported off the request path, shown
+from the database, and never a reason for the page not to render."""
+
+import io
+import urllib.error
+from datetime import UTC, datetime
+from unittest import mock
+
+import pytest
+from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.core.management import CommandError, call_command
+from django.test import override_settings
+from django.urls import reverse
+from PIL import Image
+
+from accueil import blog
+from accueil.models import Article, ArticleImport, Section
+
+
+FEED_URL = "https://inclusion.gouv.fr/pratiques-metier/rss/"
+BLOG = "https://inclusion.gouv.fr/pratiques-metier/"
+
+
+def _item(slug, day, title=None, host="inclusion.gouv.fr"):
+    return f"""
+    <item>
+      <title>{title or f"Article {slug}"}</title>
+      <link>https://{host}/pratiques-metier/{slug}/</link>
+      <description>Chapô de {slug}</description>
+      <pubDate>{day:02d} Dec 2026 10:00:00 +0000</pubDate>
+    </item>"""
+
+
+def _feed(*items):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Pratiques métier</title><link>{BLOG}</link>
+{"".join(items)}
+</channel></rss>""".encode()
+
+
+def _png():
+    buffer = io.BytesIO()
+    Image.new("RGB", (1200, 630), "navy").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class FakeBlog:
+    """Stands in for the network: a feed, article pages, and their images."""
+
+    def __init__(self, feed, *, image=True):
+        self.feed = feed
+        self.image = image
+        self.requested = []
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url
+        self.requested.append(url)
+        if url == FEED_URL:
+            if isinstance(self.feed, Exception):
+                raise self.feed
+            return io.BytesIO(self.feed)
+        if url.startswith("https://images.example/"):
+            return io.BytesIO(_png())
+        if url.startswith(BLOG):
+            meta = f'<meta property="og:image" content="https://images.example/{url[-6:-1]}.png?a=1&amp;b=2" />'
+            return io.BytesIO(f"<html><head>{meta if self.image else ''}</head></html>".encode())
+        raise urllib.error.URLError(f"unexpected {url}")
+
+
+@pytest.fixture
+def network():
+    fake = FakeBlog(_feed(_item("un", 1), _item("deux", 2), _item("trois", 3), _item("quatre", 4)))
+    with mock.patch("urllib.request.urlopen", side_effect=fake):
+        yield fake
+
+
+@pytest.fixture
+def uploads(tmp_path):
+    with override_settings(
+        UPLOADS_ENABLED=True,
+        LOCAL_UPLOADS_ENABLED=True,
+        MEDIA_ROOT=tmp_path,
+        MEDIA_URL="/media/",
+        STORAGES={
+            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        },
+    ):
+        yield tmp_path
+
+
+@pytest.fixture
+def page():
+    call_command("sync_sections", verbosity=0)
+
+
+@pytest.fixture
+def editor(page):
+    return User.objects.create_user("nadia", "nadia@example.test", "x", is_staff=True)
+
+
+# Without a database -----------------------------------------------------------
+
+
+@override_settings(DATABASE_CONFIGURED=False)
+def test_without_a_database_the_section_still_links_to_the_blog(client):
+    body = client.get("/").content.decode()
+    assert 'id="pratiques-metier"' in body
+    assert f'href="{BLOG}"' in body
+    assert "articles__liste" not in body
+
+
+# The import -------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_an_import_stores_the_feed_newest_first(network):
+    outcome = blog.run("command")
+
+    assert outcome.succeeded
+    assert [article.title for article in Article.objects.all()] == [
+        "Article quatre",
+        "Article trois",
+        "Article deux",
+        "Article un",
+    ]
+    assert Article.objects.first().published_at == datetime(2026, 12, 4, 10, tzinfo=UTC)
+    run = ArticleImport.objects.get()
+    assert run.succeeded and run.trigger == "commande" and "4 article(s)" in run.detail
+
+
+@pytest.mark.django_db
+def test_the_page_shows_as_many_articles_as_the_section_asks(client, network, page):
+    blog.run("command")
+
+    body = client.get("/").content.decode()
+    assert body.count('class="article"') == 3  # the declared default
+    assert "Article quatre" in body and "Article un" not in body
+    assert 'datetime="2026-12-04"' in body
+
+    Section.objects.filter(kind="blog").update(content={"count": 4})
+    cache.clear()
+    body = client.get("/?fresh").content.decode()
+    assert body.count('class="article"') == 4
+
+
+@pytest.mark.django_db
+def test_an_article_leaving_the_feed_leaves_the_page(network):
+    blog.run("command")
+    network.feed = _feed(_item("trois", 3), _item("quatre", 4))
+    blog.run("command")
+    assert sorted(Article.objects.values_list("title", flat=True)) == ["Article quatre", "Article trois"]
+
+
+@pytest.mark.django_db
+def test_only_the_most_recent_articles_are_kept(network):
+    network.feed = _feed(*(_item(f"a{day}", day) for day in range(1, 10)))
+    blog.run("command")
+    assert Article.objects.count() == blog.MAX_ARTICLES
+    assert Article.objects.last().title == "Article a4"
+
+
+@pytest.mark.django_db
+def test_items_that_leave_the_blog_or_lack_a_date_are_skipped(network):
+    undated = "<item><title>Sans date</title><link>https://inclusion.gouv.fr/x/</link></item>"
+    network.feed = _feed(_item("ici", 1), _item("ailleurs", 2, host="evil.example"), undated)
+    blog.run("command")
+    assert list(Article.objects.values_list("title", flat=True)) == ["Article ici"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("feed", "reason"),
+    [
+        (urllib.error.URLError("down"), "injoignable"),
+        (b"<html>maintenance</html", "illisible"),
+        (_feed(), "aucun article"),
+        (b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "a">]><rss/>', "DOCTYPE"),
+    ],
+    ids=["unreachable", "not-xml", "empty", "doctype"],
+)
+def test_a_failed_import_keeps_what_was_there(client, network, page, feed, reason):
+    blog.run("command")
+    network.feed = feed
+
+    outcome = blog.run("command")
+
+    assert not outcome.succeeded and reason in outcome.detail
+    assert Article.objects.count() == 4
+    assert not ArticleImport.objects.first().succeeded
+    assert "Article quatre" in client.get("/").content.decode()
+
+
+# Thumbnails -------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_thumbnail_is_copied_once_from_the_sharing_image(client, network, uploads, page):
+    blog.run("command")
+
+    article = Article.objects.first()
+    assert article.image.startswith("uploads/") and article.image.endswith(".webp")
+    assert (uploads / article.image).exists()
+    with Image.open(uploads / article.image) as stored:
+        assert stored.size == (blog.IMAGE_MAX_WIDTH, round(blog.IMAGE_MAX_WIDTH * 21 / 40))
+    # The signed, expiring URL is fetched once, unescaped, and never stored.
+    assert "https://images.example/uatre.png?a=1&b=2" in network.requested
+    assert "images.example" not in client.get("/").content.decode()
+
+    network.requested.clear()
+    blog.run("command")
+    assert not [url for url in network.requested if "images.example" in url]
+
+
+@pytest.mark.django_db
+def test_an_article_without_a_picture_is_still_imported(network, uploads):
+    network.image = False
+    outcome = blog.run("command")
+    assert outcome.succeeded and "4 sans vignette" in outcome.detail
+    assert set(Article.objects.values_list("image", flat=True)) == {""}
+
+
+@pytest.mark.django_db
+def test_without_uploads_no_picture_is_fetched(network):
+    with override_settings(UPLOADS_ENABLED=False):
+        blog.run("command")
+    assert network.requested == [FEED_URL]
+
+
+# The nightly trigger ----------------------------------------------------------
+
+
+@pytest.mark.django_db
+@override_settings(BLOG_IMPORT_TOKEN="s3cret")
+def test_the_trigger_imports_with_the_token(client, network):
+    response = client.post("/blog/import", headers={"Authorization": "Bearer s3cret"})
+    assert response.status_code == 200 and response.json()["ok"]
+    assert Article.objects.count() == 4
+    assert ArticleImport.objects.get().trigger == "tâche planifiée"
+
+
+@pytest.mark.django_db
+@override_settings(BLOG_IMPORT_TOKEN="s3cret")
+def test_the_trigger_is_refused_without_the_token(client, network):
+    assert client.post("/blog/import").status_code == 403
+    assert client.post("/blog/import", headers={"Authorization": "Bearer nope"}).status_code == 403
+    assert client.get("/blog/import", headers={"Authorization": "Bearer s3cret"}).status_code == 405
+    assert not ArticleImport.objects.exists()
+
+
+@pytest.mark.django_db
+@override_settings(BLOG_IMPORT_TOKEN="")
+def test_the_trigger_does_not_exist_until_a_token_is_set(client, network):
+    assert client.post("/blog/import", headers={"Authorization": "Bearer "}).status_code == 404
+
+
+@pytest.mark.django_db
+@override_settings(BLOG_IMPORT_TOKEN="s3cret")
+def test_a_failed_import_fails_the_trigger(client, network):
+    network.feed = urllib.error.URLError("down")
+    response = client.post("/blog/import", headers={"Authorization": "Bearer s3cret"})
+    assert response.status_code == 502 and not response.json()["ok"]
+
+
+# /edition/ --------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_blog_screen_shows_the_last_import(client, editor, network):
+    blog.run("command")
+    client.force_login(editor)
+    row = Section.objects.get(kind="blog")
+
+    body = client.get(reverse("edition:section", args=[row.pk])).content.decode()
+
+    assert "Importer maintenant" in body
+    assert "réussi" in body and "Article quatre" in body
+    assert "Nombre d’articles affichés" in body
+
+
+@pytest.mark.django_db
+def test_an_editor_can_import_now(client, editor, network):
+    client.force_login(editor)
+    response = client.post(reverse("edition:blog-import"), follow=True)
+    assert response.redirect_chain[-1][0] == reverse("edition:section", args=[Section.objects.get(kind="blog").pk])
+    assert "Import réussi" in response.content.decode()
+    assert ArticleImport.objects.get().trigger == "édition"
+
+
+@pytest.mark.django_db
+def test_a_visitor_cannot_import(client, page, network):
+    assert client.post(reverse("edition:blog-import")).status_code == 302
+    assert not ArticleImport.objects.exists()
+
+
+@pytest.mark.django_db
+def test_the_count_is_bounded(editor):
+    from accueil.sections.blog import Blog
+
+    with pytest.raises(ValidationError):
+        Blog.clean_value("count", blog.MAX_ARTICLES + 1)
+    assert Blog.clean_value("count", 5) == 5
+
+
+# The command ------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_the_command_reports_a_failure(network):
+    network.feed = urllib.error.URLError("down")
+    with pytest.raises(CommandError, match="injoignable"):
+        call_command("import_blog")
